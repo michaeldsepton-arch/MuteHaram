@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ear Check</title>
+<style>
+  :root {
+    --navy-deep: #040E19; --navy: #0A1F33; --teal-deep: #15524F; --teal: #4FA89A;
+    --teal-dim: rgba(79,168,154,.4); --cream: #F2ECE2; --muted: #A9B8C2; --amber: #E0A458;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--navy-deep); color: var(--cream); font: 15px/1.5 "Segoe UI", Roboto, sans-serif;
+         padding: 18px 16px 40px; display: flex; justify-content: center; }
+  main { width: 100%; max-width: 460px; }
+  button { font: inherit; color: var(--cream); cursor: pointer; }
+  .top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  .top b { font: 600 19px Georgia, serif; }
+  .top span { color: var(--muted); font-size: 13px; }
+  .dots { display: flex; gap: 3px; margin-bottom: 16px; }
+  .dots i { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); }
+  .dots i.done { background: var(--teal); } .dots i.now { background: var(--cream); }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .card { background: var(--navy); border: 1px solid var(--teal-dim); border-radius: 14px; padding: 16px; }
+  .clip { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .player { display: flex; align-items: center; gap: 12px; }
+  .play { width: 48px; height: 48px; border-radius: 50%; background: var(--teal-deep); border: 1px solid var(--teal);
+          display: grid; place-items: center; font-size: 17px; flex: none; }
+  .track { position: relative; flex: 1; height: 34px; }
+  .track .line { position: absolute; left: 0; right: 0; top: 15px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); overflow: hidden; }
+  .track .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--teal); }
+  .track .mark { position: absolute; top: 4px; width: 3px; height: 26px; margin-left: -1px; border-radius: 2px; background: var(--amber); }
+  .time { color: var(--muted); font-size: 12px; text-align: right; margin-top: 2px; }
+  .big { display: block; width: 100%; margin-top: 16px; padding: 18px 0; border-radius: 14px; font-size: 18px; font-weight: 600;
+         background: #3a2a14; border: 2px solid var(--amber); }
+  .big:active { background: #5a3f1c; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row button { flex: 1; padding: 10px 4px; border-radius: 10px; border: 1px solid var(--teal-dim); font-size: 13px; background: rgba(8,26,43,.8); }
+  .row button.on { border-color: var(--amber); background: #3a2a14; }
+  .after { display: flex; gap: 8px; margin-top: 14px; }
+  .after button { flex: 1; padding: 12px 4px; border-radius: 10px; font-weight: 600; background: transparent; border: 1px solid var(--teal-dim); color: var(--muted); }
+  .after button.ok { background: var(--teal-deep); border-color: var(--teal); color: var(--cream); }
+  .ab { display: flex; gap: 10px; }
+  .side { flex: 1; background: var(--navy); border: 1px solid var(--teal-dim); border-radius: 14px; padding: 12px 10px; text-align: center; }
+  .side.on { border-color: var(--cream); }
+  .side b { display: block; font: 600 26px Georgia, serif; margin-bottom: 6px; }
+  .side .play { margin: 0 auto 8px; }
+  .side .track { height: 30px; }
+  .side .row button { padding: 8px 2px; font-size: 12px; }
+  .side .big { padding: 12px 0; font-size: 15px; margin-top: 8px; }
+  .pick { display: flex; gap: 8px; margin-top: 14px; }
+  .pick button { flex: 1; padding: 14px 4px; border-radius: 10px; font-weight: 600; border: 1px solid var(--teal); background: var(--teal-deep); }
+  .pick button.same { background: transparent; border-color: var(--teal-dim); color: var(--muted); font-weight: 400; }
+  .note { color: var(--muted); font-size: 12.5px; margin-top: 12px; }
+  .msg { text-align: center; padding: 40px 10px; color: var(--muted); }
+  .msg b { display: block; color: var(--cream); font: 600 20px Georgia, serif; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<main id="app"><div class="msg">Loading…</div></main>
+<script>
+const T = new URLSearchParams(location.search).get("t") || "";
+const app = document.getElementById("app");
+let items = [], done = new Set(), roundName = "", idx = 0;
+let ans = null, audios = {}, active = null, raf = 0;
+
+function q(path) { return path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(T); }
+function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+async function load() {
+  try {
+    const r = await fetch(q("/api/state"));
+    if (!r.ok) throw new Error(r.status);
+    const s = await r.json();
+    if (!s.round) { app.innerHTML = '<div class="msg"><b>No round yet</b>Nothing to listen to right now.</div>'; return; }
+    roundName = s.round; items = s.items; done = new Set(s.done);
+    idx = items.findIndex(it => !done.has(it.id));
+    show();
+  } catch (e) {
+    app.innerHTML = '<div class="msg"><b>Can\'t reach the PC</b>Check the address (it needs the ?t= code) and that Ear Check is running.</div>';
+  }
+}
+
+function stopAll() { Object.values(audios).forEach(a => a.pause()); cancelAnimationFrame(raf); active = null; }
+
+function header() {
+  const left = items.length - done.size;
+  const mins = Math.max(1, Math.round(items.slice(idx).reduce((t, it) => t + (it.type === "ab" ? 30 : 15), 0) / 60));
+  const pos = items[idx].type === "ab"
+    ? "pair " + (items.slice(0, idx + 1).filter(i => i.type === "ab").length) + " of " + items.filter(i => i.type === "ab").length
+    : "clip " + (items.slice(0, idx + 1).filter(i => i.type !== "ab").length) + " of " + items.filter(i => i.type !== "ab").length;
+  let dots = items.map((it, i) => `<i class="${done.has(it.id) ? "done" : i === idx ? "now" : ""}"></i>`).join("");
+  return `<div class="top"><b>Ear check</b><span>${pos} · about ${mins} min left</span></div><div class="dots">${dots}</div>`;
+}
+
+function player(key) {
+  return `<div class="player"><button class="play" data-play="${key}">▶</button>
+    <div class="track" data-track="${key}"><div class="line"><div class="fill"></div></div></div></div>
+    <div class="time" data-time="${key}">0:00 / 0:00</div>`;
+}
+
+function show() {
+  stopAll(); audios = {};
+  if (idx < 0 || idx >= items.length) {
+    app.innerHTML = '<div class="msg"><b>All done, thank you</b>Your answers are saved on the PC.</div>'; return;
+  }
+  const it = items[idx];
+  const keys = Object.keys(it.clips);
+  ans = { item: it.id, round: roundName, marks: {}, dull: {}, missing: {}, choice: null };
+  keys.forEach(k => { ans.marks[k] = []; ans.dull[k] = false; ans.missing[k] = false;
+    const a = new Audio(q("/clip/" + it.clips[k])); a.preload = "auto"; audios[k] = a;
+    a.addEventListener("loadedmetadata", () => paint(k)); a.addEventListener("ended", () => { paint(k); ended(k); }); });
+
+  if (it.type === "ab") {
+    app.innerHTML = header() + `<p class="hint">The same moment, cleaned two ways. Listen to both, tap when you hear music.</p>
+      <div class="ab">${keys.map(k => `<div class="side" data-side="${k}"><b>${k}</b>${player(k)}
+        <button class="big" data-music="${k}">♪ Music</button>
+        <div class="row"><button data-dull="${k}">Voice dull</button></div>
+        <div class="row"><button data-missing="${k}">Sound missing</button></div></div>`).join("")}</div>
+      <div class="pick"><button data-choice="A">A is better</button><button data-choice="B">B is better</button><button class="same" data-choice="same">Same</button></div>
+      <div class="row" style="margin-top:10px"><button data-undo>Undo last mark</button></div>
+      <div class="note">Which one is A and which is B changes randomly each time.</div>`;
+  } else {
+    const k = keys[0];
+    app.innerHTML = header() + `<div class="card"><div class="clip" data-label>Clip ${items.slice(0, idx + 1).filter(i => i.type !== "ab").length}</div>
+      ${player(k)}<button class="big" data-music="${k}">♪ Music here</button>
+      <div class="row"><button data-dull="${k}">Voice sounds dull</button><button data-missing="${k}">Something's missing</button></div>
+      <div class="after"><button class="ok" data-next>Next clip →</button><button data-again="${k}">↺ Hear again</button></div>
+      <div class="row"><button data-undo>Undo last mark</button></div></div>
+      <div class="note">Tap "Music here" as many times as you like while it plays. No marks means you heard no music: that counts too. You can stop any time.</div>`;
+  }
+  keys.forEach(k => paint(k));
+}
+
+function paint(k) {
+  const a = audios[k]; if (!a) return;
+  const d = a.duration || 0, t = a.currentTime || 0;
+  const tr = app.querySelector(`[data-track="${k}"]`); if (!tr) return;
+  tr.querySelector(".fill").style.width = (d ? 100 * t / d : 0) + "%";
+  tr.querySelectorAll(".mark").forEach(m => m.remove());
+  ans.marks[k].forEach(s => { const m = document.createElement("div"); m.className = "mark"; m.style.left = (d ? 100 * s / d : 0) + "%"; tr.appendChild(m); });
+  app.querySelector(`[data-time="${k}"]`).textContent = fmt(t) + " / " + fmt(d);
+  const p = app.querySelector(`[data-play="${k}"]`); if (p) p.textContent = a.paused ? "▶" : "❚❚";
+  const dl = app.querySelector(`[data-dull="${k}"]`); if (dl) dl.classList.toggle("on", ans.dull[k]);
+  const ms = app.querySelector(`[data-missing="${k}"]`); if (ms) ms.classList.toggle("on", ans.missing[k]);
+  app.querySelectorAll("[data-side]").forEach(s => s.classList.toggle("on", s.dataset.side === active));
+}
+
+function tick() { if (active) { paint(active); raf = requestAnimationFrame(tick); } }
+
+function play(k) {
+  const a = audios[k];
+  if (!a.paused) { a.pause(); paint(k); return; }
+  Object.entries(audios).forEach(([o, b]) => { if (o !== k) { b.pause(); paint(o); } });
+  if (a.ended || (a.duration && a.currentTime >= a.duration - 0.05)) a.currentTime = 0;
+  active = k; a.play(); cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
+}
+
+function ended(k) { if (active === k) { active = null; app.querySelectorAll("[data-side]").forEach(s => s.classList.remove("on")); } }
+
+async function submit() {
+  stopAll();
+  try {
+    const r = await fetch(q("/api/answer"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ans) });
+    if (!r.ok) throw new Error(r.status);
+  } catch (e) { alert("Couldn't save that answer on the PC. Check the connection and try again."); return; }
+  done.add(ans.item);
+  idx = items.findIndex(it => !done.has(it.id));
+  show();
+}
+
+app.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.play) return play(b.dataset.play);
+  if (b.dataset.music) {
+    const k = b.dataset.music, a = audios[k];
+    if (a.paused && !a.currentTime) return play(k);          // a tap before it started just starts it
+    ans.marks[k].push(Math.round(a.currentTime * 10) / 10); ans.marks[k].sort((x, y) => x - y);
+    ans.lastKey = k; return paint(k);
+  }
+  if (b.dataset.dull) { ans.dull[b.dataset.dull] = !ans.dull[b.dataset.dull]; return paint(b.dataset.dull); }
+  if (b.dataset.missing) { ans.missing[b.dataset.missing] = !ans.missing[b.dataset.missing]; return paint(b.dataset.missing); }
+  if ("undo" in b.dataset) {
+    const k = ans.lastKey; if (k && ans.marks[k].length) { const a = audios[k]; const t = a.currentTime;
+      let j = 0; ans.marks[k].forEach((s, i) => { if (Math.abs(s - t) < Math.abs(ans.marks[k][j] - t)) j = i; });
+      ans.marks[k].splice(j, 1); paint(k); }
+    return;
+  }
+  if (b.dataset.again) { const a = audios[b.dataset.again]; a.currentTime = 0; return play(b.dataset.again); }
+  if ("next" in b.dataset) return submit();
+  if (b.dataset.choice) { ans.choice = b.dataset.choice; return submit(); }
+});
+
+load();
+</script>
+</body>
+</html>
