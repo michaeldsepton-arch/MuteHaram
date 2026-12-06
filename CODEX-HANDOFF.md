@@ -186,11 +186,9 @@ the next practice material. Repeat steps 2-6 as needed.
 
 ## 6. Git
 
-Committed and pushed up to commit 7e23adc (2026-12-05). NOT committed yet (on this PC only): the speed button +
-originals on A/B pairs (`pc/muteharam_pc/earcheck_app.html`), `--baseline/--labels/--force` + pair originals in
-`pc/training/make_round.py`, `pc/training/add_pair_originals.py`, version names in `summarize_round.py`, and
-this handoff. Commit/push only when the user asks. Models, film sound and training data are never in git
-(pc/logs/, pc/models/ are ignored) — they exist only on this PC.
+Everything is committed and pushed (latest: commit 5cbe136, 2026-12-05). Commit/push only when the user asks.
+Models, film sound and training data are never in git (pc/logs/, pc/models/ are ignored) — they exist only on
+this PC, so the work must be done on this PC.
 
 ## 7. Things that only Claude had (now written here)
 
