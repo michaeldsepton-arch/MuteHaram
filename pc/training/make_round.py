@@ -74,6 +74,9 @@ def main():
     ap.add_argument("--tap-moments", type=int, default=10)
     ap.add_argument("--clip-s", type=float, default=10.0)
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--baseline", default=None, help="compare against these weights instead of today's Normal")
+    ap.add_argument("--labels", nargs=2, default=["today's Normal", "new version"], help="names for baseline, candidate")
+    ap.add_argument("--force", nargs="*", default=[], help="film:start moments always heard as A/B pairs")
     a = ap.parse_args()
 
     rng = random.Random(a.seed if a.seed is not None else time.time())
@@ -86,6 +89,10 @@ def main():
         torch.cuda.set_per_process_memory_fraction(0.3)
     old, dev, tg = load_network("music")
     new = copy.deepcopy(old)
+    if a.baseline:
+        old = copy.deepcopy(old)
+        old.load_state_dict(load_file(a.baseline))
+        old.eval()
     new.load_state_dict(load_file(cand))
     new.eval()
     score = engine._detector(dev)
@@ -114,6 +121,12 @@ def main():
                             "diff": abs(mo - mn) + abs(vo - vn), "orig": [m0, v0], "old": [mo, vo], "new": [mn, vn]})
         del x
         print(f"{film}: {len(moments)} music moments so far", flush=True)
+    forced = []
+    for fs in a.force:                                                 # e.g. scenes where voices were lost before
+        film, st = fs.split(":")
+        x = decode(os.path.join(PC, "logs", "train-audio", "films", film + ".m4a"), float(st), a.clip_s)
+        forced.append({"source": film, "start": float(st), "x16": (x * 32767).astype(np.int16)})
+    moments = [m for m in moments if (m["source"], m["start"]) not in {(f["source"], f["start"]) for f in forced}]
     moments.sort(key=lambda m: -m["diff"])
     n_top = (a.pairs_films + a.tap_moments) // 2
     top, rest = moments[:n_top], moments[n_top:]
@@ -121,6 +134,7 @@ def main():
     chosen = top + rest[:a.pairs_films + a.tap_moments - n_top]
     rng.shuffle(chosen)
     film_pairs, tap_moms = chosen[:a.pairs_films], chosen[a.pairs_films:]
+    film_pairs = forced + film_pairs[:max(0, a.pairs_films - len(forced))]
     spot_pairs = rng.sample(spots, min(a.pairs_spots, len(spots)))
 
     items, secret, k = [], {}, 0
@@ -135,7 +149,9 @@ def main():
         new_is_a = rng.random() < 0.5
         to_mp3(yn if new_is_a else yo, os.path.join(rdir, "clips", f"{iid}a.mp3"))
         to_mp3(yo if new_is_a else yn, os.path.join(rdir, "clips", f"{iid}b.mp3"))
-        items.append({"id": iid, "type": "ab", "clips": {"A": f"{iid}a.mp3", "B": f"{iid}b.mp3"}})
+        x0 = m["x"] if "x" in m else m["x16"].astype(np.float32) / 32767
+        to_mp3(x0, os.path.join(rdir, "clips", f"{iid}o.mp3"))          # the original, music and all
+        items.append({"id": iid, "type": "ab", "clips": {"A": f"{iid}a.mp3", "B": f"{iid}b.mp3"}, "original": f"{iid}o.mp3"})
         secret[iid] = {"source": m["source"], "start": m["start"], "A": "new" if new_is_a else "old",
                        "B": "old" if new_is_a else "new"}
 
@@ -168,7 +184,8 @@ def main():
         if ab_items:
             items.append(ab_items.pop(0))
     json.dump({"round": name, "candidate": "hidden", "items": items}, open(os.path.join(rdir, "round.json"), "w"), indent=1)
-    json.dump({"candidate": cand, "items": secret}, open(os.path.join(rdir, "secret.json"), "w"), indent=1)
+    json.dump({"candidate": cand, "baseline": a.baseline or "today's Normal",
+               "labels": {"old": a.labels[0], "new": a.labels[1]}, "items": secret}, open(os.path.join(rdir, "secret.json"), "w"), indent=1)
     print(f"round {name}: {sum(i['type'] == 'ab' for i in items)} pairs, {sum(i['type'] == 'tap' for i in items)} tap clips")
     subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_offline_page.py"), name])
 

@@ -16,6 +16,7 @@ if os.path.exists(os.path.join(rdir, "answers.jsonl")):
         answers[a["item"]] = a                                  # the last answer for an item counts
 
 LABEL = {"old": "today's Normal", "new": "new version", "normal": "today's Normal"}
+LABEL.update(json.load(open(os.path.join(rdir, "secret.json"), encoding="utf-8")).get("labels", {}))
 tot, pref, per_moment = {}, {"same": 0}, {}
 for iid, a in answers.items():
     s = secret[iid]
