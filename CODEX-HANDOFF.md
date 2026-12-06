@@ -108,10 +108,7 @@ Score checks so far (higher is better except "lost crispness" and "voice lost"):
 - Ear Check page features (seek bar, « 3 s, notes, original clip, ← Previous, copy-to-clipboard) live in
   `pc/muteharam_pc/earcheck_app.html`; `training/make_offline_page.py` makes the offline single file.
 
-## 6. Not committed yet (working tree)
+## 6. Git
 
-New/changed, all part of the training + Ear Check work: `pc/training/*` (build_targets, import_answers,
-make_offline_page, make_teacher_round, sam_worker, setup_teachers, teachers, train_student; edits to
-make_round, summarize_round, train_normal), `pc/muteharam_pc/earcheck.py`, `earcheck_app.html`,
-`model.py`, `engine.py`, `live_server.py` (trial-model swap), this file and `AGENTS.md`.
-Commit only when the user asks.
+All code above is committed and pushed (commit e4c35aa, 2026-12-05). Models, film sound and training data
+are NOT in git (pc/logs/, pc/models/ are ignored) — they exist only on this PC.
