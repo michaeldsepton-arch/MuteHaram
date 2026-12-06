@@ -268,8 +268,11 @@ def main():
                 est = net(mix)[:, tg]
                 l = losses(mix[:, 0] - est, torch.from_numpy(c).to(dev), est, torch.from_numpy(m).to(dev))
                 (total(l) / a.accum).backward()
-            except torch.cuda.OutOfMemoryError:
-                log("out of graphics memory under the cap: skipping one pair")
+            except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
+                if "out of memory" not in str(e):
+                    raise
+                log("out of graphics memory (card busy?): skipping one pair, stepping aside")
+                net.zero_grad(set_to_none=True); acc = {}
                 opt.zero_grad(set_to_none=True); torch.cuda.empty_cache(); time.sleep(5)
                 continue
             for k, v in l.items():
@@ -297,6 +300,8 @@ def main():
                 log("  saved as best")
             torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best}, last)
             torch.cuda.empty_cache()
+        elif step % 50 == 0:                                   # a resume point often, in case the card is taken
+            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best}, last)
     log("done")
 
 

@@ -24,7 +24,7 @@ import time
 import numpy as np
 import torch
 
-from .model import SAMPLE_RATE, load_network
+from .model import SAMPLE_RATE, load_network, load_app_network
 
 CHANNELS = 2
 
@@ -275,7 +275,7 @@ class Session:
         self.nblocks = -(-self.total_frames // self.hop)
         self.lookahead_blocks = max(2, int(lookahead_s / hop_s))
 
-        self.net, self.device, self.target = load_network("music", models_dir, device)
+        self.net, self.device, self.target = load_app_network(models_dir, device)
         # "stereo": run the network on left and right separately (better stereo, 2x work);
         # "mono": run it once on the mix. auto = stereo when a GPU is available.
         self.stereo_sep = channels_mode == "stereo" or (channels_mode == "auto" and self.device.type == "cuda")

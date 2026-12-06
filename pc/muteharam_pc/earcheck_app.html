@@ -26,7 +26,12 @@
   .player { display: flex; align-items: center; gap: 12px; }
   .play { width: 48px; height: 48px; border-radius: 50%; background: var(--teal-deep); border: 1px solid var(--teal);
           display: grid; place-items: center; font-size: 17px; flex: none; }
-  .track { position: relative; flex: 1; height: 34px; }
+  .track { position: relative; flex: 1; height: 34px; cursor: pointer; touch-action: none; }
+  .track .knob { position: absolute; top: 9px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 3px rgba(0,0,0,.25); pointer-events: none; }
+  .was { flex: 2; align-self: center; font-size: 12px; color: var(--amber); }
+  .pick button.on { outline: 2px solid var(--amber); }
+  .orig { margin-top: 12px; padding: 8px 10px 2px; border-radius: 10px; border: 1px dashed var(--teal-dim); opacity: .9; }
+  textarea.notes { display: block; width: 100%; box-sizing: border-box; margin-top: 10px; min-height: 52px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--teal-dim); background: rgba(8,26,43,.8); color: var(--cream); font: inherit; font-size: 14px; resize: vertical; }
   .track .line { position: absolute; left: 0; right: 0; top: 15px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); overflow: hidden; }
   .track .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--teal); }
   .track .mark { position: absolute; top: 4px; width: 3px; height: 26px; margin-left: -1px; border-radius: 2px; background: var(--amber); }
@@ -61,7 +66,7 @@
 <script>
 const T = new URLSearchParams(location.search).get("t") || "";
 const app = document.getElementById("app");
-let items = [], done = new Set(), roundName = "", idx = 0;
+let items = [], done = new Set(), roundName = "", idx = 0, saved = {};   // saved: earlier answers, to reopen them
 let ans = null, audios = {}, active = null, raf = 0;
 
 function q(path) { return path + (path.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(T); }
@@ -73,7 +78,7 @@ async function load() {
     if (!r.ok) throw new Error(r.status);
     const s = await r.json();
     if (!s.round) { app.innerHTML = '<div class="msg"><b>No round yet</b>Nothing to listen to right now.</div>'; return; }
-    roundName = s.round; items = s.items; done = new Set(s.done);
+    roundName = s.round; items = s.items; done = new Set(s.done); saved = s.answers || {};
     idx = items.findIndex(it => !done.has(it.id));
     show();
   } catch (e) {
@@ -95,41 +100,53 @@ function header() {
 
 function player(key) {
   return `<div class="player"><button class="play" data-play="${key}">▶</button>
-    <div class="track" data-track="${key}"><div class="line"><div class="fill"></div></div></div></div>
+    <div class="track" data-track="${key}"><div class="line"><div class="fill"></div></div><div class="knob"></div></div></div>
     <div class="time" data-time="${key}">0:00 / 0:00</div>`;
 }
 
 function show() {
   stopAll(); audios = {};
   if (idx < 0 || idx >= items.length) {
-    app.innerHTML = '<div class="msg"><b>All done, thank you</b>Your answers are saved on the PC.</div>'; return;
+    idx = items.length;
+    app.innerHTML = '<div class="msg"><b>All done, thank you</b>Your answers are saved on the PC.</div>' +
+      '<div class="row"><button data-prev>← Previous clip</button></div>'; return;
   }
   const it = items[idx];
   const keys = Object.keys(it.clips);
-  ans = { item: it.id, round: roundName, marks: {}, dull: {}, missing: {}, choice: null };
-  keys.forEach(k => { ans.marks[k] = []; ans.dull[k] = false; ans.missing[k] = false;
-    const a = new Audio(q("/clip/" + it.clips[k])); a.preload = "auto"; audios[k] = a;
+  ans = { item: it.id, round: roundName, marks: {}, dull: {}, missing: {}, choice: null, note: "" };
+  const was = saved[it.id];                                   // answered before: start from what was given
+  // "O": the original moment, music and all (only to compare with; no marks on it, never counted)
+  const srcs = Object.assign({}, it.clips, it.original ? { O: it.original } : {});
+  Object.keys(srcs).forEach(k => { ans.marks[k] = (was && was.marks && was.marks[k] || []).slice();
+    ans.dull[k] = !!(was && was.dull && was.dull[k]); ans.missing[k] = !!(was && was.missing && was.missing[k]);
+    const a = new Audio(q("/clip/" + srcs[k])); a.preload = "auto"; audios[k] = a;
     a.addEventListener("loadedmetadata", () => paint(k)); a.addEventListener("ended", () => { paint(k); ended(k); }); });
 
   if (it.type === "ab") {
     app.innerHTML = header() + `<p class="hint">The same moment, cleaned two ways. Listen to both, tap when you hear music.</p>
       <div class="ab">${keys.map(k => `<div class="side" data-side="${k}"><b>${k}</b>${player(k)}
         <button class="big" data-music="${k}">♪ Music</button>
-        <div class="row"><button data-dull="${k}">Voice dull</button></div>
+        <div class="row"><button data-back="${k}">« 3 s</button><button data-dull="${k}">Voice dull</button></div>
         <div class="row"><button data-missing="${k}">Sound missing</button></div></div>`).join("")}</div>
       <div class="pick"><button data-choice="A">A is better</button><button data-choice="B">B is better</button><button class="same" data-choice="same">Same</button></div>
-      <div class="row" style="margin-top:10px"><button data-undo>Undo last mark</button></div>
+      <div class="row" style="margin-top:10px"><button data-undo>Undo last mark</button></div><textarea class="notes" data-notes placeholder="Notes (optional): what you heard, where, anything odd"></textarea>
       <div class="note">Which one is A and which is B changes randomly each time.</div>`;
   } else {
     const k = keys[0];
     app.innerHTML = header() + `<div class="card"><div class="clip" data-label>Clip ${items.slice(0, idx + 1).filter(i => i.type !== "ab").length}</div>
       ${player(k)}<button class="big" data-music="${k}">♪ Music here</button>
+      ${it.original ? `<div class="orig"><div class="clip">Original, with music (to compare)</div>${player("O")}</div>` : ""}
       <div class="row"><button data-dull="${k}">Voice sounds dull</button><button data-missing="${k}">Something's missing</button></div>
-      <div class="after"><button class="ok" data-next>Next clip →</button><button data-again="${k}">↺ Hear again</button></div>
-      <div class="row"><button data-undo>Undo last mark</button></div></div>
-      <div class="note">Tap "Music here" as many times as you like while it plays. No marks means you heard no music: that counts too. You can stop any time.</div>`;
+      <div class="after"><button class="ok" data-next>Next clip →</button><button data-back="${k}">« 3 s</button><button data-again="${k}">↺ Hear again</button></div>
+      <div class="row"><button data-undo>Undo last mark</button></div><textarea class="notes" data-notes placeholder="Notes (optional): what you heard, where, anything odd"></textarea></div>
+      <div class="note">Tap "Music here" as many times as you like while it plays. Drag the bar (or « 3 s) to go back and listen again. No marks means you heard no music: that counts too. You can stop any time.</div>`;
   }
-  keys.forEach(k => paint(k));
+  if (was) { ans.note = was.note || ""; ans.choice = was.choice || null; }
+  const nb = app.querySelector("[data-notes]"); if (nb) nb.value = ans.note;
+  if (idx > 0 || was) app.querySelector(".top").insertAdjacentHTML("afterend",
+    `<div class="row" style="margin:0 0 10px">${idx > 0 ? "<button data-prev>← Previous clip</button>" : ""}${was ? '<span class="was">answered before: change anything, then Next</span>' : ""}</div>`);
+  if (was && ans.choice) { const c = app.querySelector(`[data-choice="${ans.choice}"]`); if (c) c.classList.add("on"); }
+  Object.keys(srcs).forEach(k => paint(k));
 }
 
 function paint(k) {
@@ -137,6 +154,7 @@ function paint(k) {
   const d = a.duration || 0, t = a.currentTime || 0;
   const tr = app.querySelector(`[data-track="${k}"]`); if (!tr) return;
   tr.querySelector(".fill").style.width = (d ? 100 * t / d : 0) + "%";
+  tr.querySelector(".knob").style.left = (d ? 100 * t / d : 0) + "%";
   tr.querySelectorAll(".mark").forEach(m => m.remove());
   ans.marks[k].forEach(s => { const m = document.createElement("div"); m.className = "mark"; m.style.left = (d ? 100 * s / d : 0) + "%"; tr.appendChild(m); });
   app.querySelector(`[data-time="${k}"]`).textContent = fmt(t) + " / " + fmt(d);
@@ -164,8 +182,9 @@ async function submit() {
     const r = await fetch(q("/api/answer"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ans) });
     if (!r.ok) throw new Error(r.status);
   } catch (e) { alert("Couldn't save that answer on the PC. Check the connection and try again."); return; }
-  done.add(ans.item);
-  idx = items.findIndex(it => !done.has(it.id));
+  done.add(ans.item); saved[ans.item] = JSON.parse(JSON.stringify(ans));
+  // after an answer: the next clip in order while going back through earlier ones, else the first unanswered one
+  idx = idx + 1 < items.length && done.has(items[idx + 1].id) ? idx + 1 : items.findIndex(it => !done.has(it.id));
   show();
 }
 
@@ -174,7 +193,7 @@ app.addEventListener("click", e => {
   if (b.dataset.play) return play(b.dataset.play);
   if (b.dataset.music) {
     const k = b.dataset.music, a = audios[k];
-    if (a.paused && !a.currentTime) return play(k);          // a tap before it started just starts it
+    if (a.paused) return play(k);                            // a tap while stopped just plays it
     ans.marks[k].push(Math.round(a.currentTime * 10) / 10); ans.marks[k].sort((x, y) => x - y);
     ans.lastKey = k; return paint(k);
   }
@@ -186,10 +205,28 @@ app.addEventListener("click", e => {
       ans.marks[k].splice(j, 1); paint(k); }
     return;
   }
+  if (b.dataset.back) { const a = audios[b.dataset.back]; a.currentTime = Math.max(0, a.currentTime - 3); return paint(b.dataset.back); }
   if (b.dataset.again) { const a = audios[b.dataset.again]; a.currentTime = 0; return play(b.dataset.again); }
   if ("next" in b.dataset) return submit();
+  if ("prev" in b.dataset) { stopAll(); idx = Math.max(0, idx - 1); return show(); }
   if (b.dataset.choice) { ans.choice = b.dataset.choice; return submit(); }
 });
+
+// tap or drag the bar to jump around in the clip
+let seeking = null;
+function seekTo(e) {
+  const k = seeking, a = audios[k]; if (!a || !a.duration) return;
+  const r = app.querySelector(`[data-track="${k}"]`).getBoundingClientRect();
+  a.currentTime = Math.min(a.duration - 0.05, Math.max(0, (e.clientX - r.left) / r.width * a.duration));
+  if (a.ended || a.currentTime < a.duration - 0.05) paint(k);
+}
+app.addEventListener("pointerdown", e => {
+  const tr = e.target.closest("[data-track]"); if (!tr) return;
+  seeking = tr.dataset.track; tr.setPointerCapture(e.pointerId); seekTo(e); e.preventDefault();
+});
+app.addEventListener("pointermove", e => { if (seeking) seekTo(e); });
+["pointerup", "pointercancel"].forEach(ev => app.addEventListener(ev, () => { seeking = null; }));
+app.addEventListener("input", e => { if (e.target.matches("[data-notes]") && ans) ans.note = e.target.value; });
 
 load();
 </script>

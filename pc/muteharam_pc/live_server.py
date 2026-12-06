@@ -29,7 +29,7 @@ import numpy as np
 import torch
 
 from . import config
-from .model import SAMPLE_RATE, load_network
+from .model import SAMPLE_RATE, load_network, load_app_network
 from .stream_server import load_or_create_token
 
 PORT = 47802
@@ -41,7 +41,7 @@ class Cleaner:
 
     def __init__(self, mode="music", gain=1.0, device=None, models_dir=None, bypass=False):
         self.mode, self.gain, self.bypass = mode, gain, bypass
-        self.net, self.device, self.target = load_network("music", models_dir, device)
+        self.net, self.device, self.target = load_app_network(models_dir, device)
         self.stereo = self.device.type == "cuda"
         import threading
         self.lock = threading.Lock()

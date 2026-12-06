@@ -151,11 +151,13 @@ def main():
             pos.setdefault(j, []).append(i)
         if all(abs(p[0] - p[1]) >= 5 for p in pos.values()):
             break
+    for j, m in enumerate(tap_moms):                                   # the originals, music and all, to compare with
+        to_mp3(m["x16"].astype(np.float32) / 32767, os.path.join(rdir, "clips", f"o{j:02d}.mp3"))
     tap_items = []
     for t, (j, ver, y, m) in enumerate(taps, 1):
         iid = f"t{t:02d}"
         to_mp3(y, os.path.join(rdir, "clips", f"{iid}.mp3"))
-        tap_items.append({"id": iid, "type": "tap", "clips": {"X": f"{iid}.mp3"}})
+        tap_items.append({"id": iid, "type": "tap", "clips": {"X": f"{iid}.mp3"}, "original": f"o{j:02d}.mp3"})
         secret[iid] = {"source": m["source"], "start": m["start"], "moment": j, "X": ver}
 
     # mix: a pair after every two tap clips
@@ -168,6 +170,7 @@ def main():
     json.dump({"round": name, "candidate": "hidden", "items": items}, open(os.path.join(rdir, "round.json"), "w"), indent=1)
     json.dump({"candidate": cand, "items": secret}, open(os.path.join(rdir, "secret.json"), "w"), indent=1)
     print(f"round {name}: {sum(i['type'] == 'ab' for i in items)} pairs, {sum(i['type'] == 'tap' for i in items)} tap clips")
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_offline_page.py"), name])
 
 
 if __name__ == "__main__":

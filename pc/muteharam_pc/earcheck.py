@@ -75,7 +75,8 @@ def make_handler(token):
                 if not rdir:
                     return self._json(200, {"round": None})
                 r = json.load(open(os.path.join(rdir, "round.json"), encoding="utf-8"))
-                return self._json(200, {"round": r["round"], "items": r["items"], "done": list(answered(rdir))})
+                ans = answered(rdir)
+                return self._json(200, {"round": r["round"], "items": r["items"], "done": list(ans), "answers": ans})
             m = re.fullmatch(r"/clip/([A-Za-z0-9_-]+\.mp3)", u.path)
             if m and rdir:
                 p = os.path.join(rdir, "clips", m.group(1))
