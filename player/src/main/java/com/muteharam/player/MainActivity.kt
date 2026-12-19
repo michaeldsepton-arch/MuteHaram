@@ -181,6 +181,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var stoppedId = -1L
     private var pollFailures = 0
+    /** True while the "Waiting for the PC" panel is up over a paused film, so it can be taken away when the PC
+     *  answers again or the film plays (it used to stay on screen for good). */
+    @Volatile private var waitingShown = false
     private var lastRetryAt = 0L
     private val remember = object : Runnable {
         override fun run() {
@@ -1103,6 +1106,7 @@ class MainActivity : AppCompatActivity() {
                         (if (madeFor == currentId) "&subs_from=" + madeText.size else "&subs_from=0")
                     val text = httpGet(url)
                     pollFailures = 0
+                    if (waitingShown) { waitingShown = false; if (player != null) setStatus(null) }
                     val j = org.json.JSONObject(text)
                     if (j.optBoolean("preparing")) {
                         // "Send to the tablet" was pressed: the PC opens the film and cleans its first seconds
@@ -1171,6 +1175,7 @@ class MainActivity : AppCompatActivity() {
                                 "Nothing has been sent from the PC yet (or the PC is not on this Wi-Fi)."
                             else -> e.message ?: e.javaClass.simpleName
                         }
+                        waitingShown = player != null
                         setStatus(
                             "Waiting for the PC (" + host + ")\n" +
                                 "On the PC: open the video, then use the MuteHaram icon's menu: Send to the tablet.\n" + why
@@ -1211,6 +1216,18 @@ class MainActivity : AppCompatActivity() {
             if (shownSubs() != subsMode()) " (none on the site: MuteHaram's)" else ""
         subsButton.background = pill(if (subsMode() == "off") 0xCC081A2B.toInt() else 0xCC15524F.toInt(),
             if (subsMode() == "off") TEAL_DIM else TEAL)
+        stackLeftButtons()
+    }
+
+    /** The buttons on the left sit one under the other with no gap where a hidden one would be. */
+    private fun stackLeftButtons() {
+        var top = dp(16)
+        for (b in listOf(modeButton, gazeButton, levelButton, subsButton, musicHereButton)) {
+            if (b.visibility != View.VISIBLE) continue
+            val lp = b.layoutParams as FrameLayout.LayoutParams
+            if (lp.topMargin != top) { lp.topMargin = top; b.layoutParams = lp }
+            top += dp(52)
+        }
     }
 
     private fun noteLoad(info: LoadEventInfo, error: IOException?) {
@@ -1220,7 +1237,15 @@ class MainActivity : AppCompatActivity() {
             a[0]++; a[1] += info.bytesLoaded; a[2] += info.loadDurationMs
         } else {
             a[3]++
-            lastLoadError = which + ": " + (error.message ?: error.javaClass.simpleName).take(120)
+            var why = (error.message ?: error.javaClass.simpleName).take(120)
+            var c: Throwable? = error.cause
+            var depth = 0
+            while (c != null && depth < 3) {
+                why += " <- " + c.javaClass.simpleName + ": " + (c.message ?: "").take(100) +
+                    (c.stackTrace.firstOrNull()?.let { " @" + it.className.substringAfterLast('.') + ":" + it.lineNumber } ?: "")
+                c = c.cause; depth++
+            }
+            lastLoadError = which + " (" + info.uri.lastPathSegment?.take(30) + "): " + why
         }
         updateDiag()
     }
@@ -1267,7 +1292,11 @@ class MainActivity : AppCompatActivity() {
         val itemBuilder = MediaItem.Builder().setUri(s.video).setSubtitleConfigurations(subs)
         if (s.kind == "hls") itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (s.kind == "dash") itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
-        val video = DefaultMediaSourceFactory(dataFactory).createMediaSource(itemBuilder.build())
+        // captions are read the older, whole-file way: the newer way (reading them along with the picture) failed
+        // with "IllegalStateException" when a film was carried on from the middle (2026-12-18)
+        val video = DefaultMediaSourceFactory(dataFactory)
+            .experimentalParseSubtitlesDuringExtraction(false)
+            .createMediaSource(itemBuilder.build())
 
         val audioUrl = "http://" + host + ":47804" + s.audio + "?t=" + URLEncoder.encode(token, "UTF-8")
         // the PC may need ~15 s to open the film after a switch or a skip: wait for it instead of giving up
@@ -1346,6 +1375,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player === p) playingNow = isPlaying
+                if (player === p && isPlaying && waitingShown) { waitingShown = false; setStatus(null) }
             }
 
             override fun onTracksChanged(tracks: Tracks) {

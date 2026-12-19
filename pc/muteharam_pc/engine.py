@@ -741,8 +741,29 @@ class Session:
         return (np.clip(y, -1.0, 1.0) * 32767.0).astype(np.int16)
 
     def _tiger(self, x, c):
-        """The standard model: the music taken out of the centre of window x -> float [hop, 2]."""
-        if self.stereo_sep:
+        """The standard model: the music taken out of the centre of window x -> float [hop, 2].
+        The graphics card is shared (subtitles, scene check, other programs): when it is full, the unused memory is
+        given back and it is tried again, then in the lighter way (both channels together, half the memory), so a
+        full card costs a little quality for a moment instead of silence (2026-12-18: a film went silent for good
+        after the scene check loaded another model)."""
+        for attempt in range(4):
+            try:
+                return self._tiger_once(x, c, stereo=self.stereo_sep and attempt < 2)
+            except (torch.OutOfMemoryError, RuntimeError) as ex:
+                if "out of memory" not in str(ex) or attempt == 3:
+                    raise
+                import gc
+                gc.collect()
+                torch.cuda.empty_cache()
+                self.tiger_oom = getattr(self, "tiger_oom", 0) + 1
+                if self.tiger_oom <= 5 or self.tiger_oom % 50 == 0:
+                    self.log(f"engine: graphics card full, freed memory and trying again "
+                             f"({'lighter way' if attempt >= 1 and self.stereo_sep else 'same way'}; "
+                             f"{self.tiger_oom} time(s) so far)")
+                time.sleep(0.5 * (attempt + 1))
+
+    def _tiger_once(self, x, c, stereo):
+        if stereo:
             t = torch.from_numpy(np.ascontiguousarray(x.T)).to(self.device)[:, None, :]   # [2,1,win]
             est = self.net(t)[:, self.target, :].float().cpu().numpy().T[c]               # [hop,2]
         else:
