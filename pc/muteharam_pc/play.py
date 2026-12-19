@@ -312,6 +312,11 @@ class TabletFront:
     def ready(self, hub, doc):
         self.hub, self.doc = hub, doc
 
+    picture = None                              # PictureProxy when the picture passes through the PC
+
+    def raw_get(self, path):
+        return self.picture.get(path) if self.picture is not None else None
+
     def level_route(self, q):
         """/level?l=auto|normal|strong|strongest&pos=<ms> : clean again from there, as strict as asked; answers
         once the sound at that point is ready (the tablet then reloads its sound)."""
@@ -872,6 +877,19 @@ def run_tablet(a, cfg, r, notes, session, problem, headers, log, front, srv):
     doc = {"id": int(time.time() * 1000), "title": title or "", "video": video, "kind": kind,
            "headers": clean_headers(vheaders),
            "subs": subs, "site_subs_full": front.site_full, "start": max(0.0, a.start), "duration": session.duration, "audio": front.audio_path}
+    if kind == "hls":
+        # some sites give the picture's decoding header only in the film's first piece: then starting in the
+        # middle fails on the tablet, so the picture passes through the PC, which adds it to every piece
+        try:
+            from .picture_proxy import PictureProxy
+            from .stream_server import load_or_create_token
+            proxy = PictureProxy(video, vheaders, load_or_create_token(), log)
+            if proxy.needed():
+                front.picture = proxy
+                doc["video"], doc["headers"] = "/pic/index.m3u8", {}
+                log("[tablet] the picture passes through the PC (this site leaves out the decoding header mid-film)")
+        except Exception as ex:
+            log(f"[tablet] picture pass-through not used ({ex}); the tablet reads the site directly")
     front.ready(hub, doc)
     log(f"tablet session ready: {kind} picture, cleaned audio on port {a.tablet_port} "
         f"({int(time.time() - front.t0)} s after pressing Send)")

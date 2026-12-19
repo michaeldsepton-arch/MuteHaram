@@ -123,6 +123,21 @@ def make_server(session, host="127.0.0.1", port=0, token=None, routes=None):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            raw = getattr(session, "raw_get", None)
+            if raw and path.startswith("/pic/"):
+                r = raw(path)
+                if r:
+                    status, ctype, body = r
+                    try:
+                        self.send_response(status)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        pass
+                    return
             served = (getattr(session, "files", None) or {}).get(path)
             if served:
                 return self._file(served)

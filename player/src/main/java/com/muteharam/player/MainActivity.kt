@@ -1231,13 +1231,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** True when the film site (not the PC) refused a piece with 403/410: its signed links have run out. */
+    /** True when the film site refused a piece (403/410; the PC passes the site's refusal on as 410): its signed links have run out. */
     private fun siteLinkExpired(error: Throwable): Boolean {
         var c: Throwable? = error
         var depth = 0
         while (c != null && depth < 8) {
             if (c is HttpDataSource.InvalidResponseCodeException &&
-                (c.responseCode == 403 || c.responseCode == 410) && c.dataSpec.uri.port != 47804) return true
+                (c.responseCode == 410 || (c.responseCode == 403 && c.dataSpec.uri.port != 47804))) return true
             c = c.cause
             depth++
         }
@@ -1303,7 +1303,10 @@ class MainActivity : AppCompatActivity() {
                 .setSelectionFlags(if (i == 0) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         } else emptyList()
-        val itemBuilder = MediaItem.Builder().setUri(s.video).setSubtitleConfigurations(subs)
+        // "/pic/..." = the picture passes through the PC (it adds the decoding header the site leaves out mid-film)
+        val videoUrl = if (s.video.startsWith("/"))
+            "http://" + host + ":47804" + s.video + "?t=" + URLEncoder.encode(token, "UTF-8") else s.video
+        val itemBuilder = MediaItem.Builder().setUri(videoUrl).setSubtitleConfigurations(subs)
         if (s.kind == "hls") itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         if (s.kind == "dash") itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         // captions are read the older, whole-file way: the newer way (reading them along with the picture) failed
