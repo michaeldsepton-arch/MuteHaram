@@ -1041,6 +1041,9 @@ class MainActivity : AppCompatActivity() {
                 currentId = -1L
             }
             .setNegativeButton("Cancel", null)
+            .setNeutralButton("Update app (build " + Updater.thisBuild() + ")") { _, _ ->
+                Updater.run(this) { msg -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show() }
+            }
             .show()
     }
 

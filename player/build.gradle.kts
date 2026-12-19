@@ -11,8 +11,34 @@ android {
         applicationId = "com.muteharam.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        // GitHub's build number: Update app compares it with the newest build on GitHub
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = build
+        versionName = "0.1.$build"
+        buildConfigField("int", "BUILD_NUMBER", build.toString())
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // One fixed key for every GitHub build (from the repository's secrets), so a new build installs as an update
+    // over the old one ("Update app") instead of Android refusing it as a different app with the same name.
+    val keystore = System.getenv("PLAYER_KEYSTORE")
+    signingConfigs {
+        if (keystore != null && file(keystore).exists()) {
+            create("shared") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("PLAYER_KEYSTORE_PASSWORD")
+                keyAlias = "player"
+                keyPassword = System.getenv("PLAYER_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            signingConfigs.findByName("shared")?.let { signingConfig = it }
+        }
     }
 
     compileOptions {

@@ -9,7 +9,7 @@ log.txt. The best version is picked by how close it gets to the blend on films i
 taking anything from music-free sound; the listener's ears then judge it in Ear Check.
 Graphics card: capped, steps aside while less than 2.5 GB is free or logs/train-audio/PAUSE exists.
 """
-import argparse, glob, math, os, random, sys, time
+import argparse, glob, hashlib, json, math, os, random, sys, time
 import numpy as np, torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,17 +21,27 @@ TGT = os.path.join(ROOT, "targets")
 
 class Moments:
     """Teacher material: film moments x and what should be left y (int16, memory-mapped)."""
-    def __init__(self, films):
+    def __init__(self, films, excluded=()):
         self.banks = []
         for f in films:
             p = os.path.join(TGT, f"{f}-x.npy")
             if os.path.exists(p):
-                self.banks.append((np.load(p, mmap_mode="r"), np.load(os.path.join(TGT, f"{f}-y.npy"), mmap_mode="r")))
-        self.n = sum(len(x) for x, _ in self.banks)
+                x = np.load(p, mmap_mode="r")
+                y = np.load(os.path.join(TGT, f"{f}-y.npy"), mmap_mode="r")
+                if excluded:
+                    info = np.load(os.path.join(TGT, f"{f}-info.npy"))
+                    indices = [i for i, row in enumerate(info)
+                               if not any(name == f and float(row[0]) < end and float(row[0]) + 10 > start
+                                          for name, start, end in excluded)]
+                else:
+                    indices = list(range(len(x)))
+                if indices:
+                    self.banks.append((x, y, indices))
+        self.n = sum(len(indices) for _, _, indices in self.banks)
 
     def pair(self, rng, n):
-        x, y = self.banks[rng.randrange(len(self.banks))]
-        i = rng.randrange(len(x)); s = rng.randrange(0, x.shape[1] - n + 1); ch = rng.randrange(2)
+        x, y, indices = self.banks[rng.randrange(len(self.banks))]
+        i = rng.choice(indices); s = rng.randrange(0, x.shape[1] - n + 1); ch = rng.randrange(2)
         xx = x[i, s:s + n, ch].astype(np.float32) / 32768
         yy = y[i, s:s + n, ch].astype(np.float32) / 32768
         g = rng.uniform(0.5, 1.0) / max(1e-3, np.abs(xx).max())       # louder and quieter versions
@@ -42,8 +52,13 @@ class VoiceMixes:
     """Practice with a known answer: music-free film pieces WITH talking (detector voice >= 0.5), with music-only
     film pieces laid over them at random loudness. What should be left is exactly the talking piece, so any voice the
     model takes away is a plain mistake (Ear Check s1: the student dulled or removed voices, e.g. "I love you")."""
-    def __init__(self, pieces, names, voice_min=0.5):
+    def __init__(self, pieces, names, voice_min=0.5, enhanced=False, verified_music=(),
+                 focus_voice=(), focus_music=()):
         self.p = pieces
+        self.enhanced = enhanced
+        self.verified_music = verified_music
+        self.focus_voice = focus_voice
+        self.focus_music = focus_music
         self.voiced = []
         for n in names:
             a = np.load(os.path.join(ROOT, "pieces", f"{n}-clean.npy"), mmap_mode="r")
@@ -54,14 +69,99 @@ class VoiceMixes:
         self.n = sum(len(i) for _, i in self.voiced)
 
     def pair(self, rng, n):
-        c = TN.Pieces._crop(self.voiced, rng, n)
-        m = TN.Pieces._crop(self.p.hard if self.p.hard and rng.random() < 0.5 else self.p.music, rng, n)
+        voice_bank = self.voiced
+        if self.focus_voice and rng.random() < 0.25:
+            voice_bank = self.focus_voice
+        c = TN.Pieces._crop(voice_bank, rng, n)
+        if self.enhanced:
+            # The source piece was selected for speech. Favor crops with energy,
+            # while keeping random crops so quiet words still occur in training.
+            for _ in range(3):
+                if np.sqrt(np.mean(c ** 2)) > 0.01:
+                    break
+                c = TN.Pieces._crop(voice_bank, rng, n)
+        music_bank = self.p.hard if self.p.hard and rng.random() < 0.5 else self.p.music
+        if self.focus_music and rng.random() < 0.5:
+            music_bank = self.focus_music
+        elif self.enhanced and self.verified_music and rng.random() < 0.3:
+            music_bank = self.verified_music
+        m = TN.Pieces._crop(music_bank, rng, n)
         if rng.random() < 0.3:                                          # sometimes two music layers (score + song)
             m = m + TN.Pieces._crop(self.p.music, rng, n) * rng.uniform(0.3, 1.0)
         rc, rm = np.sqrt((c ** 2).mean()) + 1e-5, np.sqrt((m ** 2).mean()) + 1e-5
-        m = m * (rc / rm) * 10 ** (rng.uniform(-12, 6) / 20)            # music from much quieter to louder than the voice
+        m = m * (rc / rm) * 10 ** (rng.uniform(-30 if self.enhanced else -12, 6) / 20)            # music from much quieter to louder than the voice
+        if self.enhanced and rng.random() < 0.3:
+            fade_start = rng.randrange(max(1, n // 2))
+            fade_end = min(n, fade_start + rng.randint(max(1, n // 12), max(1, n // 3)))
+            envelope = np.ones(n, dtype=np.float32)
+            envelope[:fade_start] = 0
+            envelope[fade_start:fade_end] = np.linspace(0, 1, fade_end - fade_start, dtype=np.float32)
+            m = m * envelope
         g = rng.uniform(0.5, 1.0) / max(1e-3, np.abs(c + m).max())
         return c * g, m * g
+
+
+def exclude_music_pieces(pieces, excluded):
+    rejected = {}
+    for item in excluded:
+        rejected.setdefault(item["film"], set()).add(int(item["index"]))
+    for bank_name in ("music", "hard"):
+        filtered = []
+        for array, indices in getattr(pieces, bank_name):
+            filename = os.path.basename(array.filename)
+            film = filename[:-len("-music.npy")]
+            allowed = np.array([i for i in indices if int(i) not in rejected.get(film, set())],
+                               dtype=np.int64)
+            if len(allowed):
+                filtered.append((array, allowed))
+        setattr(pieces, bank_name, filtered)
+    if not pieces.music:
+        raise ValueError("No usable music pieces remain after exclusions")
+
+
+def focused_banks(entries, bank, suffix, training_films, validation_films):
+    held_out = {"ys-s1e8", "m545611"}
+    available = {}
+    for array, indices in bank:
+        film = os.path.basename(array.filename)[:-len(suffix)]
+        available.setdefault(film, []).append((array, set(int(i) for i in indices)))
+    selected, seen = [], set()
+    for entry in entries:
+        film, index = entry["film"], int(entry["index"])
+        if film in held_out or film in validation_films or film not in training_films:
+            raise ValueError(f"Feedback may only focus training films: {film}")
+        key = (film, index)
+        if key in seen:
+            continue
+        for array, indices in available.get(film, []):
+            if index in indices:
+                selected.append((array, np.array([index])))
+                seen.add(key)
+                break
+        else:
+            raise ValueError(f"Feedback piece is not in the allowed bank: {film} {index}")
+    return selected
+
+
+def overlap_loss(rest, clean, music):
+    # Compare waveform error where both components have energy, scaled by the
+    # added music. Weight is capped so quiet beds cannot dominate training.
+    frame = max(1, SR // 50)
+    length = (clean.shape[-1] // frame) * frame
+    c = clean[..., :length].reshape(clean.shape[0], -1, frame)
+    m = music[..., :length].reshape(music.shape[0], -1, frame)
+    e = (rest[..., :length] - clean[..., :length]).reshape(clean.shape[0], -1, frame)
+    ce = c.square().mean(-1)
+    me = m.square().mean(-1)
+    mask = ((ce > ce.amax(dim=-1, keepdim=True) * 0.02) &
+            (me > me.amax(dim=-1, keepdim=True) * 0.02)).float()
+    relative = e.square().mean(-1) / (me + ce * 0.01 + 1e-7)
+    return (10 * torch.tanh(relative / 10) * mask).sum() / mask.sum().clamp(min=1)
+
+
+def silence_loss(rest, mix):
+    ratio = rest.square().mean() / (mix.square().mean() + 1e-8)
+    return ratio / (1 + ratio)
 
 
 def voice_lost(rest, clean):
@@ -123,9 +223,54 @@ def main():
     ap.add_argument("--init", default=None, help="start from these weights (a .safetensors) instead of today's Normal")
     ap.add_argument("--p-voice", type=float, default=0.0, help="share of voice practice (talking + music, known answer)")
     ap.add_argument("--voice-w", type=float, default=0.0, help="extra weight on voice that goes missing")
+    ap.add_argument("--s3-recipe", action="store_true", help="use the new practice recipe")
+    ap.add_argument("--focus-feedback", help="labels from label_earcheck.py for focused practice")
+    ap.add_argument("--verified-music", help="JSON list of {film, index} music pieces checked by a listener")
+    ap.add_argument("--excluded-music", help="JSON list of music pieces containing unwanted sounds")
+    ap.add_argument("--exclude-targets", help="JSON list of {film, start, end} known bad teacher targets")
     a = ap.parse_args()
+    verified = []
+    excluded = []
+    excluded_music = []
+    focus_data = None
+    if a.focus_feedback:
+        if not a.s3_recipe:
+            ap.error("--focus-feedback requires --s3-recipe")
+        if not {"ys-s1e8", "m545611"}.issubset(set(a.val)):
+            ap.error("Feedback training must keep both decision titles held out")
+        with open(a.focus_feedback, encoding="utf-8") as handle:
+            focus_data = json.load(handle)
+        if focus_data.get("schema") != 1:
+            ap.error("Unsupported feedback label format")
+    if a.s3_recipe:
+        if a.no_ckpt:
+            ap.error("--s3-recipe needs memory-saving checkpoints")
+        if not a.init:
+            ap.error("--s3-recipe requires --init with the s2 weights")
+        if not a.verified_music:
+            ap.error("--s3-recipe requires --verified-music with listener-confirmed music-only pieces")
+        if not a.excluded_music:
+            ap.error("--s3-recipe requires --excluded-music with the listener's rejected and uncertain pieces")
+        with open(a.verified_music, encoding="utf-8") as f:
+            verified = json.load(f)
+        if not verified:
+            ap.error("the verified music list is empty")
+        if a.excluded_music:
+            with open(a.excluded_music, encoding="utf-8") as f:
+                excluded_music = json.load(f)
+        if a.exclude_targets:
+            with open(a.exclude_targets, encoding="utf-8") as f:
+                excluded = [(r["film"], float(r["start"]), float(r["end"])) for r in json.load(f)]
 
     out = os.path.join(ROOT, "runs", a.run)
+    if a.s3_recipe and os.path.isdir(out):
+        previous = os.path.join(out, "last.pt")
+        if not os.path.isfile(previous):
+            ap.error("the run folder already exists without a checkpoint; choose a new run name")
+        header = torch.load(previous, map_location="cpu", weights_only=False)
+        if header.get("recipe") != "s3":
+            ap.error("the run folder belongs to another recipe; choose a new run name")
+        del header
     os.makedirs(out, exist_ok=True)
     logf = open(os.path.join(out, "log.txt"), "a", encoding="utf-8")
     def log(*s):
@@ -146,26 +291,57 @@ def main():
 
     films = sorted(os.path.basename(p)[:-6] for p in glob.glob(os.path.join(TGT, "*-x.npy")))
     tr_f = [f for f in films if f not in a.val]
-    trm, vam = Moments(tr_f), Moments([f for f in films if f in a.val])
+    trm, vam = Moments(tr_f, excluded), Moments([f for f in films if f in a.val])
+    verified_bank = []
+    if a.s3_recipe:
+        for item in verified:
+            film, index = item["film"], int(item["index"])
+            if film not in tr_f:
+                raise ValueError(f"verified music must come from a training film: {film}")
+            if any(row["film"] == film and int(row["index"]) == index for row in excluded_music):
+                raise ValueError(f"music piece is both confirmed and excluded: {film} {index}")
+            bank = np.load(os.path.join(ROOT, "pieces", f"{film}-music.npy"), mmap_mode="r")
+            if not 0 <= index < len(bank):
+                raise ValueError(f"invalid music piece index: {film} {index}")
+            verified_bank.append((bank, np.array([index])))
     names = sorted(os.path.basename(p)[:-16] for p in glob.glob(os.path.join(ROOT, "pieces", "*-music-stats.npy")))
     trc = TN.Pieces([n for n in names if n not in a.val])
     vac = TN.Pieces([n for n in names if n in a.val])
+    if a.s3_recipe and excluded_music:
+        exclude_music_pieces(trc, excluded_music)
     log(f"training: {trm.n} film moments from {len(tr_f)} films + {trc.n_clean} music-free pieces; "
         f"judging: {vam.n} moments, {vac.n_clean} music-free pieces")
     n = int(a.secs * SR)
     vr = random.Random(99)
     val_m = [vam.pair(vr, int(6 * SR)) for _ in range(100)]
     val_c = [(TN.Pieces._crop(vac.clean, vr, int(6 * SR)), None) for _ in range(60)]
-    trv, vav = VoiceMixes(trc, [n for n in names if n not in a.val]), VoiceMixes(vac, [n for n in names if n in a.val])
-    val_v = [vav.pair(vr, int(6 * SR)) for _ in range(60)] if a.p_voice > 0 else []
-    if a.p_voice > 0:
+    trv, vav = VoiceMixes(trc, [n for n in names if n not in a.val], enhanced=a.s3_recipe, verified_music=verified_bank), VoiceMixes(vac, [n for n in names if n in a.val], enhanced=a.s3_recipe)
+    focused_music = []
+    if focus_data is not None:
+        trv.focus_voice = focused_banks(focus_data.get("focus_voice", []), trv.voiced, "-clean.npy", tr_f, a.val)
+        focused_music = focused_banks(focus_data.get("focus_music", []), verified_bank, "-music.npy", tr_f, a.val)
+        trv.focus_music = focused_music
+        log(f"feedback focus: {len(trv.focus_voice)} voice pieces, {len(focused_music)} confirmed music pieces")
+    val_v = [vav.pair(vr, int(6 * SR)) for _ in range(60)] if (a.p_voice > 0 or a.s3_recipe) else []
+    if a.p_voice > 0 or a.s3_recipe:
         log(f"voice practice: {trv.n} talking pieces, {trc.n_music} music pieces; judging: {vav.n} talking pieces")
 
+    signature_data = {"verified": verified, "excluded_music": excluded_music, "excluded_targets": excluded,
+                      "val": a.val, "seconds": a.secs, "accum": a.accum,
+                      "updates": a.updates, "learning_rate": a.lr, "voice_weight": a.voice_w}
+    if focus_data is not None:
+        signature_data["focus_feedback"] = focus_data
+    data_signature = hashlib.sha256(json.dumps(signature_data, sort_keys=True).encode()).hexdigest()
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=0.0)
     step, best = 0, -1e9
     last = os.path.join(out, "last.pt")
     if os.path.exists(last):
         st = torch.load(last, map_location="cpu", weights_only=False)
+        expected_recipe = "s3" if a.s3_recipe else "legacy"
+        if st.get("recipe", "legacy") != expected_recipe:
+            raise ValueError("The existing checkpoint uses a different recipe; choose a new run name.")
+        if a.s3_recipe and st.get("data_signature") != data_signature:
+            raise ValueError("Practice selections changed since this run was saved; choose a new run name.")
         net.load_state_dict(st["net"]); opt.load_state_dict(st["opt"]); step, best = st["step"], st["best"]
         log(f"resumed at update {step}")
     else:
@@ -179,10 +355,27 @@ def main():
         for g in opt.param_groups:
             g["lr"] = lr
         acc = {}
+        update_failed = False
         for _ in range(a.accum):
             TN.be_polite(log)
-            u = rng.random(); voice = False
-            if u < a.p_voice:
+            u = rng.random(); voice = False; music_only = False
+            if a.s3_recipe:
+                if u < 0.60:
+                    c, m = trv.pair(rng, n); voice = True
+                elif u < 0.75:
+                    c = TN.Pieces._crop(trc.clean, rng, n)
+                    c = c * rng.uniform(0.3, 1.0) / max(1e-3, np.abs(c).max())
+                    m = np.zeros_like(c)
+                elif u < 0.80:
+                    music_bank = verified_bank
+                    if focused_music and rng.random() < 0.5:
+                        music_bank = focused_music
+                    m = TN.Pieces._crop(music_bank, rng, n)
+                    m = m * rng.uniform(0.3, 1.0) / max(1e-3, np.abs(m).max())
+                    c = np.zeros_like(m); music_only = True
+                else:
+                    c, m = trm.pair(rng, n)
+            elif u < a.p_voice:
                 c, m = trv.pair(rng, n); voice = True
             elif u < a.p_voice + a.p_clean:
                 c = TN.Pieces._crop(trc.clean, rng, n); c = c * rng.uniform(0.3, 1.0) / max(1e-3, np.abs(c).max())
@@ -192,20 +385,32 @@ def main():
             mix = torch.from_numpy(c + m).to(dev)[None, None]
             try:
                 est = net(mix)[:, tg]
-                l = TN.losses(mix[:, 0] - est, torch.from_numpy(c).to(dev)[None], est, torch.from_numpy(m).to(dev)[None])
-                tot = TN.total(l)
-                if voice and a.voice_w > 0:
-                    l["vlost"] = voice_lost(mix[:, 0] - est, torch.from_numpy(c).to(dev)[None])
-                    tot = tot + a.voice_w * l["vlost"]
+                clean = torch.from_numpy(c).to(dev)[None]
+                music = torch.from_numpy(m).to(dev)[None]
+                if music_only:
+                    l = {"silence": silence_loss(mix[:, 0] - est, mix[:, 0])}
+                    tot = l["silence"]
+                else:
+                    l = TN.losses(mix[:, 0] - est, clean, est, music)
+                    tot = TN.total(l)
+                    if voice and a.s3_recipe:
+                        l["overlap"] = overlap_loss(mix[:, 0] - est, clean, music)
+                        tot = tot + l["overlap"]
+                    if voice and a.voice_w > 0:
+                        l["vlost"] = voice_lost(mix[:, 0] - est, clean)
+                        tot = tot + a.voice_w * l["vlost"]
                 (tot / a.accum).backward()
             except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
                 if "out of memory" not in str(e):
                     raise
                 log("out of graphics memory (card busy?): skipping one pair, stepping aside")
                 net.zero_grad(set_to_none=True); torch.cuda.empty_cache(); time.sleep(5)
-                continue
+                update_failed = True
+                break
             for k, v in l.items():
                 acc[k] = acc.get(k, 0) + float(v) / a.accum
+        if update_failed:
+            continue
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step(); opt.zero_grad(set_to_none=True)
         step += 1
@@ -219,7 +424,6 @@ def main():
             log(f"judging films: closeness to the blend {close:.2f} dB, untouched-when-no-music {keep:.1f} dB, "
                 f"lost crispness {crisp:.3f}, voices kept {vk:.2f} dB, voice lost {vl:.3f}  (score {score:.2f}, best {best:.2f})")
             from safetensors.torch import save_file
-            # every judged version is kept (small), so the listener can compare e.g. the crispest and the strongest
             save_file({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()},
                       os.path.join(out, f"step{step}.safetensors"))
             if score > best:
@@ -227,12 +431,15 @@ def main():
                 save_file({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()},
                           os.path.join(out, "best.safetensors"))
                 log("  saved as best")
-            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best}, last)
+            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best,
+                        "recipe": "s3" if a.s3_recipe else "legacy", "data_signature": data_signature}, last)
             torch.cuda.empty_cache()
         elif step % 50 == 0:
-            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best}, last)
+            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step, "best": best,
+                        "recipe": "s3" if a.s3_recipe else "legacy", "data_signature": data_signature}, last)
     log("done")
 
 
 if __name__ == "__main__":
     main()
+

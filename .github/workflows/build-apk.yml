@@ -54,7 +54,20 @@ jobs:
       - name: Unit-test the separation pipeline (pure Kotlin)
         run: gradle :separation:test :player:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Tablet app signing key (the same every build, so the tablet's Update app button works)
+        env:
+          KS: ${{ secrets.PLAYER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/player.jks"
+            echo "PLAYER_KEYSTORE=$RUNNER_TEMP/player.jks" >> "$GITHUB_ENV"
+          else
+            echo "No PLAYER_KEYSTORE_B64 secret: the tablet app gets a throw-away key (it cannot update in place)"
+          fi
+
       - name: Build debug APKs (all modules)
+        env:
+          PLAYER_KEYSTORE_PASSWORD: ${{ secrets.PLAYER_KEYSTORE_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload capture-test APK

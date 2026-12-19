@@ -12,7 +12,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config
+from . import config, window_icon
 
 PORT = 47800
 LOG_DIR = os.path.join(config.PC_DIR, "logs")
@@ -386,6 +386,9 @@ def main():
     clear_old_tablet_sessions()
     library()                       # the pre-clean queue (does nothing until Start is pressed in the library window)
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    pc = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the window is a browser's: give the taskbar the real icon
+    window_icon.keep(r"^MuteHaram$", os.path.join(pc, "assets", "logo.ico"), "MuteHaram.Library", "MuteHaram Library",
+                     f'"{os.path.join(pc, "MuteHaram Library.bat")}"')
     print(f"MuteHaram helper listening on 127.0.0.1:{PORT}  (leave this window open; Ctrl+C to quit)", flush=True)
     try:
         from .stream_server import lan_addresses, load_or_create_token
