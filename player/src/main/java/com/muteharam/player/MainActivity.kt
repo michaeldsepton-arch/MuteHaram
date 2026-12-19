@@ -38,6 +38,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -1230,6 +1231,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** True when the film site (not the PC) refused a piece with 403/410: its signed links have run out. */
+    private fun siteLinkExpired(error: Throwable): Boolean {
+        var c: Throwable? = error
+        var depth = 0
+        while (c != null && depth < 8) {
+            if (c is HttpDataSource.InvalidResponseCodeException &&
+                (c.responseCode == 403 || c.responseCode == 410) && c.dataSpec.uri.port != 47804) return true
+            c = c.cause
+            depth++
+        }
+        return false
+    }
+
     private fun noteLoad(info: LoadEventInfo, error: IOException?) {
         val which = if (info.uri.port == 47804) "PC sound" else "picture"
         val a = loads.getOrPut(which) { LongArray(4) }
@@ -1242,7 +1256,7 @@ class MainActivity : AppCompatActivity() {
             var depth = 0
             while (c != null && depth < 3) {
                 why += " <- " + c.javaClass.simpleName + ": " + (c.message ?: "").take(100) +
-                    (c.stackTrace.firstOrNull()?.let { " @" + it.className.substringAfterLast('.') + ":" + it.lineNumber } ?: "")
+                    " @" + c.stackTrace.take(4).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
                 c = c.cause; depth++
             }
             lastLoadError = which + " (" + info.uri.lastPathSegment?.take(30) + "): " + why
@@ -1329,6 +1343,21 @@ class MainActivity : AppCompatActivity() {
         })
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                // The film site's links stop working about an hour after its page was opened on the PC (it answers
+                // 403/410). Retrying cannot help, and only a fresh page on the PC gives new links: say so plainly.
+                if (siteLinkExpired(error)) {
+                    val pos = maxOf(p.currentPosition, if (resumeId == s.id) resumeMs else 0L)
+                    resumeId = s.id
+                    resumeMs = pos
+                    stoppedId = s.id
+                    currentId = s.id
+                    ui.post { if (player === p) p.stop() }
+                    android.util.Log.w("MuteHaramPlayer", "the film site refused the tablet (links expired)", error)
+                    setStatus("The film site's link has run out (they stop working about an hour after the page was opened).\n" +
+                        "On the PC: reload the film's page, then use the MuteHaram icon's menu: Send to the tablet.\n" +
+                        "It carries on from " + (pos / 60000) + ":" + String.format("%02d", (pos / 1000) % 60) + ".")
+                    return
+                }
                 if (withSubs && s.subs.isNotEmpty()) {
                     android.util.Log.w("MuteHaramPlayer", "playback failed with captions; retrying without them", error)
                     ui.post { play(s, host, token, false) }
