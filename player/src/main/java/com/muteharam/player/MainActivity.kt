@@ -182,6 +182,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var stoppedId = -1L
     private var pollFailures = 0
+    @Volatile private var lastPollOkAt = 0L
     /** True while the "Waiting for the PC" panel is up over a paused film, so it can be taken away when the PC
      *  answers again or the film plays (it used to stay on screen for good). */
     @Volatile private var waitingShown = false
@@ -862,8 +863,9 @@ class MainActivity : AppCompatActivity() {
             background = pill(0xCC081A2B.toInt(), TEAL_DIM)
             textSize = 14f
             setPadding(dp(16), dp(9), dp(16), dp(9))
-            setOnClickListener { showSettings() }
+            setOnClickListener { togglePanel() }
         }
+        buildPanel(root)
         root.addView(
             gear,
             FrameLayout.LayoutParams(
@@ -964,7 +966,7 @@ class MainActivity : AppCompatActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        if (prefs.getString("addr", "").isNullOrBlank()) showSettings()
+        if (prefs.getString("addr", "").isNullOrBlank()) ui.post { openPanel(editPc = true) }
         // closing the app (or the system closing it while the screen was off) must not lose the place in the film
         resumeId = prefs.getLong("resumeId", -1L)
         resumeMs = prefs.getLong("resumeMs", 0L)
@@ -1012,39 +1014,231 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ settings
 
-    private fun showSettings() {
-        val box = LinearLayout(this).apply {
+    // ------------------------------------------------------------------ settings panel
+    // Drops down from under the Settings button (top right); Settings again or a tap on the film folds it away.
+    // PC: connected / not connected (address and token boxes). App: check for updates and update in the app.
+
+    private lateinit var panel: LinearLayout
+    private lateinit var panelScrim: View
+    private var panelOpen = false
+    private var editPcOpen = false
+    private var updState = "idle"            // idle | checking | latest | available | downloading | installing | error
+    private var updText = ""
+    private var updBuild = -1
+    private var updUrl: String? = null
+    private var updPercent = 0
+
+    private fun buildPanel(root: FrameLayout) {
+        panelScrim = View(this).apply {
+            visibility = View.GONE
+            setOnClickListener { closePanel() }
+        }
+        root.addView(panelScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 0)
+            setPadding(dp(18), dp(72), dp(18), dp(18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(NAVY_DEEP, NAVY, TEAL_DEEP)).apply {
+                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, dp(18).toFloat(), dp(18).toFloat())
+                setStroke(dp(1), TEAL_DIM)
+            }
+            elevation = dp(12).toFloat()
+            visibility = View.GONE
+            isClickable = true                // taps inside the panel do not reach the film
         }
-        val addr = EditText(this).apply {
-            hint = "PC address, e.g. 192.168.137.1"
-            setText(prefs.getString("addr", ""))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        val scroll = android.widget.ScrollView(this).apply { addView(panel) }
+        val width = minOf(dp(400), (resources.displayMetrics.widthPixels * 0.45).toInt())
+        root.addView(scroll, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+    }
+
+    private fun togglePanel() = if (panelOpen) closePanel() else openPanel()
+
+    private fun openPanel(editPc: Boolean = false) {
+        editPcOpen = editPc || (prefs.getString("addr", "") ?: "").isBlank()
+        panelOpen = true
+        renderPanel()
+        panel.visibility = View.VISIBLE
+        panelScrim.visibility = View.VISIBLE
+        panel.post {
+            panel.translationY = -panel.height.toFloat()
+            panel.animate().translationY(0f).setDuration(220).start()
         }
-        val tok = EditText(this).apply {
-            hint = "Token (printed by the PC helper window)"
-            setText(prefs.getString("tok", ""))
+        refreshOverlay()
+        ui.removeCallbacks(panelTick)
+        ui.postDelayed(panelTick, 1500)
+    }
+
+    private fun closePanel() {
+        if (!panelOpen) return
+        panelOpen = false
+        panelScrim.visibility = View.GONE
+        panel.animate().translationY(-panel.height.toFloat()).setDuration(200).withEndAction {
+            if (!panelOpen) panel.visibility = View.GONE
+        }.start()
+        ui.removeCallbacks(panelTick)
+        hideKeyboard()
+        refreshOverlay()
+    }
+
+    /** Keeps "Connected to the PC" current while the panel is open (not while typing in the boxes). */
+    private val panelTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!panelOpen) return
+            if (!editPcOpen) renderPanel()
+            ui.postDelayed(this, 1500)
         }
-        box.addView(addr)
-        box.addView(tok)
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Connect to your PC")
-            .setIcon(R.drawable.mh_logo)
-            .setMessage("Type the PC address and token shown at the bottom of the MuteHaram library window on the PC.")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                prefs.edit()
-                    .putString("addr", addr.text.toString().trim())
-                    .putString("tok", tok.text.toString().trim())
-                    .apply()
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.hideSoftInputFromWindow(panel.windowToken, 0)
+    }
+
+    private fun section(title: String) = TextView(this).apply {
+        text = title.uppercase()
+        setTextColor(TEAL)
+        textSize = 12f
+        letterSpacing = 0.14f
+        setPadding(dp(2), dp(4), 0, dp(6))
+    }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(12), dp(14), dp(14))
+        background = pill(0x73040E19, TEAL_DIM, 12)
+    }
+
+    private fun line(text: String, dot: Int? = null, bold: Boolean = false, small: Boolean = false) = TextView(this).apply {
+        this.text = if (dot != null) "●  $text" else text
+        setTextColor(if (small) 0xFFA9B8C2.toInt() else CREAM)
+        textSize = if (small) 13f else 15f
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        if (dot != null) {
+            val sp = SpannableStringBuilder(this.text)
+            sp.setSpan(ForegroundColorSpan(dot), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            this.text = sp
+        }
+        setPadding(0, dp(2), 0, dp(2))
+    }
+
+    private fun button(text: String, quiet: Boolean = false, onTap: () -> Unit) = TextView(this).apply {
+        this.text = text
+        setTextColor(CREAM)
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = pill(if (quiet) 0x00000000 else 0xD915524F.toInt(), TEAL)
+        setOnClickListener { onTap() }
+    }
+
+    private fun gap(v: View, topDp: Int): View {
+        v.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(topDp) }
+        return v
+    }
+
+    private fun renderPanel() {
+        panel.removeAllViews()
+        val addr = (prefs.getString("addr", "") ?: "").trim()
+        val connected = addr.isNotEmpty() && System.currentTimeMillis() - lastPollOkAt < 8000
+
+        // ---- PC
+        panel.addView(section("PC"))
+        val pc = card()
+        if (editPcOpen) {
+            pc.addView(line(if (connected) "Connected to the PC" else "Not connected to the PC",
+                dot = if (connected) TEAL else 0xFF8A96A0.toInt(), bold = true))
+            val a = EditText(this).apply {
+                hint = "PC address, e.g. 192.168.137.1"
+                setText(addr)
+                setTextColor(CREAM)
+                setHintTextColor(0xFF7F8C96.toInt())
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+            val t = EditText(this).apply {
+                hint = "Token (bottom of the library window on the PC)"
+                setText(prefs.getString("tok", ""))
+                setTextColor(CREAM)
+                setHintTextColor(0xFF7F8C96.toInt())
+            }
+            pc.addView(gap(a, 6))
+            pc.addView(t)
+            pc.addView(gap(button("Connect to PC") {
+                prefs.edit().putString("addr", a.text.toString().trim()).putString("tok", t.text.toString().trim()).apply()
                 currentId = -1L
+                lastPollOkAt = 0L
+                editPcOpen = false
+                hideKeyboard()
+                renderPanel()
+            }, 10))
+        } else if (connected) {
+            pc.addView(line("Connected to the PC", dot = TEAL, bold = true))
+            pc.addView(line(addr, small = true))
+            pc.addView(gap(button("Change PC", quiet = true) { editPcOpen = true; renderPanel() }, 8))
+        } else {
+            pc.addView(line("Not connected to the PC", dot = 0xFF8A96A0.toInt(), bold = true))
+            pc.addView(line("Saved PC: $addr. It answers once a film is sent from the PC (or check that the PC is on this Wi-Fi).", small = true))
+            pc.addView(gap(button("Change PC", quiet = true) { editPcOpen = true; renderPanel() }, 8))
+        }
+        panel.addView(pc)
+
+        // ---- App
+        panel.addView(gap(section("App"), 14))
+        val app = card()
+        app.addView(line("MuteHaram build " + Updater.thisBuild(), small = true))
+        when (updState) {
+            "available" -> app.addView(gap(button("Update to build $updBuild") { startUpdate() }, 8))
+            "checking", "downloading", "installing" -> {}
+            else -> app.addView(gap(button("Check for updates") { checkUpdates() }, 8))
+        }
+        if (updText.isNotEmpty()) {
+            app.addView(gap(line(updText, dot = if (updState == "latest") TEAL else null, small = updState != "latest"), 8))
+        }
+        if (updState == "downloading") {
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = updPercent
+                progressTintList = ColorStateList.valueOf(TEAL)
             }
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Update app (build " + Updater.thisBuild() + ")") { _, _ ->
-                Updater.run(this) { msg -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show() }
+            app.addView(gap(bar, 6))
+        }
+        panel.addView(app)
+    }
+
+    private fun checkUpdates() {
+        updState = "checking"; updText = "Looking for a newer version ..."
+        renderPanel()
+        Updater.check { build, url, err ->
+            ui.post {
+                when {
+                    err != null -> { updState = "error"; updText = "Could not check: $err" }
+                    url == null || build <= Updater.thisBuild() -> { updState = "latest"; updText = "You have the latest update" }
+                    else -> { updState = "available"; updBuild = build; updUrl = url; updText = "" }
+                }
+                if (panelOpen) renderPanel()
             }
-            .show()
+        }
+    }
+
+    private fun startUpdate() {
+        val url = updUrl ?: return
+        if (!Updater.mayInstall(this)) {
+            updState = "available"
+            updText = "First allow MuteHaram to install updates (the switch on the screen that opened), then come back and tap Update."
+            renderPanel()
+            Updater.askToAllow(this)
+            return
+        }
+        updState = "downloading"; updPercent = 0; updText = "Downloading build $updBuild ..."
+        renderPanel()
+        Updater.install(this, url,
+            progress = { pct -> ui.post { updPercent = pct; if (panelOpen && updState == "downloading") renderPanel() } },
+            done = { err ->
+                ui.post {
+                    if (err != null) { updState = "error"; updText = "Could not update: $err" }
+                    else { updState = "installing"; updText = "Installing build $updBuild ... the app closes for a moment. If it does not open again by itself, tap the MuteHaram icon." }
+                    if (panelOpen) renderPanel()
+                }
+            })
     }
 
     // ------------------------------------------------------------------ talking to the PC
@@ -1110,6 +1304,7 @@ class MainActivity : AppCompatActivity() {
                         (if (madeFor == currentId) "&subs_from=" + madeText.size else "&subs_from=0")
                     val text = httpGet(url)
                     pollFailures = 0
+                    lastPollOkAt = System.currentTimeMillis()
                     if (waitingShown) { waitingShown = false; if (player != null) setStatus(null) }
                     val j = org.json.JSONObject(text)
                     if (j.optBoolean("preparing")) {
@@ -1208,7 +1403,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshOverlay() {
         home.visibility = if (player == null) View.VISIBLE else View.GONE
         val show = controlsVisible || player == null
-        gearButton.visibility = if (show) View.VISIBLE else View.GONE
+        gearButton.visibility = if (show || panelOpen) View.VISIBLE else View.GONE
         modeButton.visibility = if (show && current != null) View.VISIBLE else View.GONE
         gazeButton.visibility = if (show && current != null && hasScenes) View.VISIBLE else View.GONE
         val live = pcLevel in LEVEL_NAMES
